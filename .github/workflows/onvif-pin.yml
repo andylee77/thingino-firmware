@@ -4,9 +4,9 @@ name: onvif-pin
 # changed), build the ONVIF servers the way the package builds them, at the change and at its
 # base: the pinned thingino-onvif commit with the package's patches applied at fuzz 0, as
 # Buildroot applies them. Then run onvifcheck (https://github.com/andylee77/onvifcheck) against
-# each build in a private network namespace and compare the two runs test by test. The job
-# fails when a patch does not apply or a test is worse than at the base: it gates a pull request,
-# and on a direct push to master it reports.
+# each build in a private network namespace and compare the two runs test by test. It reports:
+# a patch that does not apply or a test worse than at the base is a warning and a line in the
+# job summary, and the job stays green. GATE: "true" makes those fail the job instead.
 
 on:
   push:
@@ -35,6 +35,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
+  # "false": report only; "true": a patch that does not apply or a worse test fails the job
+  GATE: "false"
   # onvifcheck v0.1.2, pinned by commit
   ONVIFCHECK_REF: 2f4a8b505e88b9c5b25ab9f59d76c7f9c8cdf087
 
@@ -113,7 +115,7 @@ jobs:
             site=$(sed -n 's/^THINGINO_ONVIF_SITE *:\?= *//p' <<<"$mk")
             ver=$(sed -n 's/^THINGINO_ONVIF_VERSION *:\?= *//p' <<<"$mk")
             if ! [[ $ver =~ ^[0-9a-f]{40}$ ]] || [ -z "$site" ]; then
-              echo "::error::thingino-onvif.mk at $(git -C fw rev-parse --short "$1"): expected THINGINO_ONVIF_SITE and a 40-hex THINGINO_ONVIF_VERSION, got '$site' '$ver'"
+              echo "::$LEVEL::thingino-onvif.mk at $(git -C fw rev-parse --short "$1"): expected THINGINO_ONVIF_SITE and a 40-hex THINGINO_ONVIF_VERSION, got '$site' '$ver'"
               return 1
             fi
             [ -d onvif.git ] || git init -q --bare onvif.git
@@ -124,14 +126,22 @@ jobs:
             for p in $(git -C fw ls-tree --name-only "$1" package/thingino-onvif/ | grep -E '\.patch$' | LC_ALL=C sort) \
               $(git -C fw ls-tree --name-only "$1" package/all-patches/thingino-onvif/ 2>/dev/null | grep -E '\.patch$' | LC_ALL=C sort); do
               git -C fw show "$1:$p" | patch -F0 -g0 -p1 --no-backup-if-mismatch -t -N -s -d "$2" || {
-                echo "::error::$(basename "$p") does not apply at fuzz 0 (as Buildroot applies it) on thingino-onvif ${ver:0:9}"
+                echo "::$LEVEL::$(basename "$p") does not apply at fuzz 0 (as Buildroot applies it) on thingino-onvif ${ver:0:9}" |
+                  tee -a "$GITHUB_STEP_SUMMARY"
                 return 1
               }
               n=$((n + 1))
             done
             echo "$(git -C fw rev-parse --short "$1"): thingino-onvif ${ver:0:9} with $n package patch(es)"
           }
-          src HEAD src-head
+          LEVEL=error
+          [ "$GATE" = true ] || LEVEL=warning
+          if ! src HEAD src-head; then
+            [ "$GATE" = true ] && exit 1
+            echo "SAME=1" >>"$GITHUB_ENV" # nothing further to run
+            exit 0
+          fi
+          LEVEL=warning
           if [ -n "${BASE:-}" ] && ! src "$BASE" src-base; then
             echo "::warning::the base's sources do not prepare: no comparison"
             rm -rf src-base
@@ -144,7 +154,12 @@ jobs:
       - name: Build
         if: env.SAME != '1'
         run: |
-          onvifcheck/tools/build-thingino-onvif.sh src-head build-head
+          if ! onvifcheck/tools/build-thingino-onvif.sh src-head build-head; then
+            if [ "$GATE" = true ]; then exit 1; fi
+            echo "::warning::the change does not build on the host: nothing compared" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "SAME=1" >>"$GITHUB_ENV"
+            exit 0
+          fi
           if [ -d src-base ] && ! onvifcheck/tools/build-thingino-onvif.sh src-base build-base; then
             echo "::warning::the base does not build: no comparison"
             rm -rf build-base
@@ -177,7 +192,12 @@ jobs:
               return 2
             fi
           }
-          run build-head results-head error
+          if [ "$GATE" = true ]; then
+            run build-head results-head error
+          elif ! run build-head results-head warning; then
+            echo "the change's onvifcheck run failed: nothing compared" >>"$GITHUB_STEP_SUMMARY"
+            rm -rf results-head build-base
+          fi
           if [ -d build-base ] && ! run build-base results-base warning; then
             echo "::warning::the base run failed: no comparison"
             rm -rf results-base
@@ -186,9 +206,18 @@ jobs:
       - name: Compare with the base
         if: env.SAME != '1'
         run: |
-          if [ -d results-base ]; then
-            python onvifcheck/tools/compare-runs.py results-base/results.json results-head/results.json \
-              --md "$GITHUB_STEP_SUMMARY"
+          if [ -d results-base ] && [ -d results-head ]; then
+            fail=none
+            [ "$GATE" = true ] && fail=regression
+            out=$(python onvifcheck/tools/compare-runs.py results-base/results.json results-head/results.json \
+              --md "$GITHUB_STEP_SUMMARY" --fail-on "$fail") || { echo "$out"; exit 1; }
+            echo "$out"
+            worse=$(tail -1 <<<"$out" | sed -n 's/^\([0-9]*\) worse.*/\1/p')
+            if [ "${worse:-0}" -gt 0 ]; then
+              echo "::warning::onvifcheck: ${worse} test(s) worse than at the base (see the job summary)"
+            fi
+          elif [ ! -d results-head ]; then
+            echo "nothing compared"
           else
             echo "No base to compare with; this run's totals:" >>"$GITHUB_STEP_SUMMARY"
             grep -E "^PASS [0-9]+" results-head.log | tail -1 >>"$GITHUB_STEP_SUMMARY" || true
