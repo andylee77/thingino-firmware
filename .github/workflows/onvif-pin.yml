@@ -5,14 +5,21 @@ name: onvif-pin
 # base: the pinned thingino-onvif commit with the package's patches applied at fuzz 0, as
 # Buildroot applies them. Then run onvifcheck (https://github.com/andylee77/onvifcheck) against
 # each build in a private network namespace and compare the two runs test by test. The job
-# fails when a patch does not apply or a test is worse than at the base.
+# fails when a patch does not apply or a test is worse than at the base: it gates a pull request,
+# and on a direct push to master it reports.
 
 on:
   push:
     branches: [master]
-    paths: ["package/thingino-onvif/**"]
+    paths:
+      - "package/thingino-onvif/**"
+      - "package/all-patches/thingino-onvif/**"
+      - ".github/workflows/onvif-pin.yml"
   pull_request:
-    paths: ["package/thingino-onvif/**"]
+    paths:
+      - "package/thingino-onvif/**"
+      - "package/all-patches/thingino-onvif/**"
+      - ".github/workflows/onvif-pin.yml"
   workflow_dispatch:
     inputs:
       base:
@@ -24,7 +31,8 @@ permissions:
 
 concurrency:
   group: onvif-pin-${{ github.ref }}
-  cancel-in-progress: true
+  # a superseded pull-request run is cancelled; each push to master keeps its own check
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   # onvifcheck v0.1.2, pinned by commit
@@ -38,8 +46,11 @@ jobs:
       - uses: actions/checkout@v5
         with:
           path: fw
+          # the merge commit and its two parents; a push's previous tip is fetched below
           fetch-depth: 2
-          sparse-checkout: package/thingino-onvif
+          sparse-checkout: |
+            package/thingino-onvif
+            package/all-patches/thingino-onvif
           persist-credentials: false
 
       - uses: actions/checkout@v5
@@ -80,7 +91,7 @@ jobs:
         run: |
           case $EVENT in
           # the checkout is the merge of the change onto the current base: its first parent
-          pull_request) base=$(git -C fw rev-parse -q --verify HEAD^2 >/dev/null && git -C fw rev-parse HEAD^1) ;;
+          pull_request) base=$(git -C fw rev-parse -q --verify HEAD^2 >/dev/null && git -C fw rev-parse HEAD^1 || true) ;;
           push) base=$PUSH_BEFORE ;;
           *) base=$INPUT_BASE ;;
           esac
@@ -99,13 +110,19 @@ jobs:
           src() { # FIRMWARE-COMMIT OUT: thingino-onvif at the commit's pin, with its package patches
             local mk site ver p n=0
             mk=$(git -C fw show "$1:package/thingino-onvif/thingino-onvif.mk")
-            site=$(sed -n 's/^THINGINO_ONVIF_SITE *= *//p' <<<"$mk")
-            ver=$(sed -n 's/^THINGINO_ONVIF_VERSION *= *//p' <<<"$mk")
+            site=$(sed -n 's/^THINGINO_ONVIF_SITE *:\?= *//p' <<<"$mk")
+            ver=$(sed -n 's/^THINGINO_ONVIF_VERSION *:\?= *//p' <<<"$mk")
+            if ! [[ $ver =~ ^[0-9a-f]{40}$ ]] || [ -z "$site" ]; then
+              echo "::error::thingino-onvif.mk at $(git -C fw rev-parse --short "$1"): expected THINGINO_ONVIF_SITE and a 40-hex THINGINO_ONVIF_VERSION, got '$site' '$ver'"
+              return 1
+            fi
             [ -d onvif.git ] || git init -q --bare onvif.git
-            git -C onvif.git fetch -q --no-tags "$site" "$ver"
+            git -C onvif.git fetch -q --no-tags --depth=1 -- "$site" "$ver"
             mkdir -p "$2"
             git -C onvif.git archive "$ver" | tar -x -C "$2"
-            for p in $(git -C fw ls-tree --name-only "$1" package/thingino-onvif/ | grep -E '/[0-9]{4}-[^/]*\.patch$' | sort); do
+            # as Buildroot: the package directory's patches, then the global patch directory's
+            for p in $(git -C fw ls-tree --name-only "$1" package/thingino-onvif/ | grep -E '\.patch$' | LC_ALL=C sort) \
+              $(git -C fw ls-tree --name-only "$1" package/all-patches/thingino-onvif/ 2>/dev/null | grep -E '\.patch$' | LC_ALL=C sort); do
               git -C fw show "$1:$p" | patch -F0 -g0 -p1 --no-backup-if-mismatch -t -N -s -d "$2" || {
                 echo "::error::$(basename "$p") does not apply at fuzz 0 (as Buildroot applies it) on thingino-onvif ${ver:0:9}"
                 return 1
@@ -120,7 +137,7 @@ jobs:
             rm -rf src-base
           fi
           if [ -d src-base ] && diff -rq src-base src-head >/dev/null; then
-            echo "the pinned sources and patches are the same at the base: nothing to compare"
+            echo "the pinned sources and patches are the same at the base: nothing to compare" | tee -a "$GITHUB_STEP_SUMMARY"
             echo "SAME=1" >>"$GITHUB_ENV"
           fi
 
@@ -154,7 +171,11 @@ jobs:
               echo "::$3::$2 ran without XSD validation: $(grep -m1 '^note: no XSD' "$2.log")"
               return 2
             fi
-            test -s "$2/results.json"
+            if ! test -s "$2/results.json"; then
+              echo "::$3::$2: onvifcheck wrote no results"
+              tail -20 "$2.log"
+              return 2
+            fi
           }
           run build-head results-head error
           if [ -d build-base ] && ! run build-base results-base warning; then
@@ -173,7 +194,7 @@ jobs:
             grep -E "^PASS [0-9]+" results-head.log | tail -1 >>"$GITHUB_STEP_SUMMARY" || true
           fi
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@v7.0.0
         if: always()
         with:
           name: onvif-pin-results
