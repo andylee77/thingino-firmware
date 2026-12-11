@@ -1,0 +1,13 @@
+diff --git a/src/onvif_dispatch.c b/src/onvif_dispatch.c
+index 7a0d9c4..39407ea 100644
+--- a/src/onvif_dispatch.c
++++ b/src/onvif_dispatch.c
+@@ -57,7 +57,7 @@ static const onvif_method_entry_t onvif_dispatch_table[] = {
+     {"device_service", "DeleteUsers", device_delete_users, NULL},
+     {"device_service", "SetUser", device_set_user, NULL},
+     {"device_service", "GetWsdlUrl", device_get_wsdl_url, NULL},
+-    {"device_service", "GetHostname", device_get_hostname, NULL},
++    
+     {"device_service", "GetEndpointReference", device_get_endpoint_reference, NULL},
+     {"device_service", "GetCapabilities", device_get_capabilities, NULL},
+     {"device_service", "GetNetworkInterfaces", device_get_network_interfaces, NULL},
