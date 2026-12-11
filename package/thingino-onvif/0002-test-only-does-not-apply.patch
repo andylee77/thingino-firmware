@@ -1,0 +1,7 @@
+--- a/res/device_service_files/GetHostname.xml
++++ b/res/device_service_files/GetHostname.xml
+@@ -5,3 +5,3 @@
+     <SOAP-ENV:Body>
+-        <tds:GetHostnameResponseX>
++        <tds:GetHostnameResponseY>
+             <tds:HostnameInformation>
