@@ -149,6 +149,40 @@ agent_config_file_bool() {
 	esac
 }
 
+# The start-only keys the config model reads, from the file as "section
+# key=value" lines, parsed as agent_config_file_value does, read once per
+# build into AGENT_FILE_CONF, which subshells inherit. Kept to these keys, the
+# string stays short: a lookup that finds nothing scans all of it.
+agent_config_file_preload() {
+	AGENT_FILE_CONF=$AGENT_NL$(awk '
+		{ line = $0; sub(/#.*/, "", line); gsub(/[ \t\r"]/, "", line) }
+		substr(line, 1, 1) == "[" { s = substr(line, 2, length(line) - 2); next }
+		(i = index(line, "=")) > 1 {
+			k = substr(line, 1, i - 1)
+			if ((s ~ /^stream[0-9]$/ && (k == "nr_vbs" || k == "profile")) ||
+				(s == "rtsp" && k ~ /^endpoint_/) ||
+				(s == "audio" && k == "enabled") || (s == "motion" && k == "cooldown_sec"))
+				print s " " line
+		}' "$AGENT_CONFIG" 2>/dev/null)$AGENT_NL
+}
+
+# A key the daemons read only at start, as the config model reports it: the
+# file's value, which the next start uses, else the running daemon's.
+agent_config_staged_get() {
+	if [ -n "${AGENT_FILE_CONF+x}" ]; then
+		_staged=${AGENT_FILE_CONF#*"$AGENT_NL$1 $2="}
+		if [ "$_staged" = "$AGENT_FILE_CONF" ]; then
+			_staged=
+		else
+			_staged=${_staged%%"$AGENT_NL"*}
+		fi
+	else
+		_staged=$(agent_config_file_value "$1" "$2")
+	fi
+	[ -n "$_staged" ] || _staged=$(agent_config_get "$1" "$2")
+	printf '%s' "$_staged"
+}
+
 agent_config_set() {
 	section=$1
 	key=$2
@@ -274,12 +308,16 @@ agent_cached() {
 	"$@"
 }
 
-# Staged until rvd starts again, when its pid file becomes newer than the flag.
+# A save of a key the daemons read only at start touches this flag; the
+# heartbeat (thingino-webui heartbeat-lib.sh, THINGINO_STREAMER_RESTART_FLAG)
+# reports it pending until the stack starts again. Keep the two paths equal.
+# Every reply naming "streaming" in restart_required comes from here: the page
+# shows the notice on such a reply, and the next heartbeat removes it unless
+# the flag was touched.
 AGENT_STREAMER_RESTART_FLAG=${AGENT_STREAMER_RESTART_FLAG:-/tmp/streamer-restart.txt}
-AGENT_RVD_PIDFILE=${AGENT_RVD_PIDFILE:-/var/run/rss/rvd.pid}
 
 agent_print_setting_restart() {
-	[ -f "$AGENT_RVD_PIDFILE" ] && touch "$AGENT_STREAMER_RESTART_FLAG"
+	touch "$AGENT_STREAMER_RESTART_FLAG"
 	printf '{"status":"accepted","applied":[],"staged":["settings.%s"],"restart_required":["streaming"],"resource":{"%s":%s}}\n' \
 		"$(agent_setting_path_label "$1")" "$2" "$(agent_json_value_or "$3" null)"
 }
@@ -1054,7 +1092,15 @@ agent_stream_enabled() {
 	agent_config_bool "$(agent_stream_section "$stream_id")" enabled true
 }
 
+# agent_stream_audio_enabled [staged]: staged, the value the next start uses.
 agent_stream_audio_enabled() {
+	if [ "$1" = staged ]; then
+		case "$(agent_config_staged_get audio enabled | tr 'A-Z' 'a-z')" in
+			0 | false | no | off) printf 'false' ;;
+			*) printf 'true' ;;
+		esac
+		return 0
+	fi
 	agent_config_bool audio enabled true
 }
 
@@ -1066,7 +1112,7 @@ agent_stream_field() {
 
 agent_stream_nr_vbs() {
 	command -v raptorctl >/dev/null 2>&1 || return 0
-	value=$(agent_stream_field "$1" nr_vbs)
+	value=$(agent_config_staged_get "$(agent_stream_section "$1")" nr_vbs)
 	case "$value" in
 		[1-9]*)
 			printf '%s' "$value"
@@ -1119,6 +1165,7 @@ agent_rtsp_scheme() {
 	esac
 }
 
+# agent_rtsp_endpoint <stream> [staged]: staged, the value the next start uses.
 agent_rtsp_endpoint() {
 	stream_id=$1
 	case "$stream_id" in
@@ -1135,7 +1182,11 @@ agent_rtsp_endpoint() {
 			return 0
 			;;
 	esac
-	ep=$(agent_config_get rtsp "$key")
+	if [ "$2" = staged ]; then
+		ep=$(agent_config_staged_get rtsp "$key")
+	else
+		ep=$(agent_config_get rtsp "$key")
+	fi
 	[ -n "$ep" ] || ep=$def
 	printf '%s' "${ep#/}"
 }
@@ -1363,7 +1414,7 @@ agent_print_stream_config() {
 	printf '{'
 	printf '"id":%s,' "$stream_id"
 	printf '"enabled":%s,' "$(agent_stream_enabled "$stream_id")"
-	printf '"audio_enabled":%s,' "$(agent_stream_audio_enabled)"
+	printf '"audio_enabled":%s,' "$(agent_stream_audio_enabled staged)"
 	_width=$(agent_stream_field "$stream_id" width)
 	[ -n "$_width" ] || _width=$(agent_runtime_stream_field "$stream_id" w)
 	printf '"width":'
@@ -1392,7 +1443,7 @@ agent_print_stream_config() {
 	printf '"buffers":'
 	agent_json_value_or "$(agent_stream_nr_vbs "$stream_id")" null
 	printf ','
-	_profile_raw=$(agent_stream_field "$stream_id" profile)
+	_profile_raw=$(agent_config_staged_get "$(agent_stream_section "$stream_id")" profile)
 	_profile_name=""
 	if [ -n "$_profile_raw" ]; then
 		_profile_name=$(agent_profile_to_name "$_profile_raw")
@@ -1409,7 +1460,7 @@ agent_print_stream_config() {
 		printf '"profile":null,'
 	fi
 	printf '"rtsp_endpoint":'
-	agent_json_string_or_null "$(agent_rtsp_endpoint "$stream_id")"
+	agent_json_string_or_null "$(agent_rtsp_endpoint "$stream_id" staged)"
 	printf ','
 	_format=$(agent_stream_format "$stream_id")
 	[ -n "$_format" ] || _format=$(agent_runtime_codec_name "$stream_id")
@@ -1988,6 +2039,7 @@ agent_get_runtime_live() {
 			# per build and served from these AGENT_MEMO_* variables, which
 			# subshells inherit.
 			agent_config_preload recording stream0 stream1 rtsp ircut audio motion
+			agent_config_file_preload
 			AGENT_MEMO_STORAGE_PATH=$(agent_storage_path)
 			AGENT_MEMO_RMR_STATUS=$(agent_daemon_status rmr)
 			AGENT_MEMO_MOUNTED=$(agent_storage_is_mounted)
@@ -2141,6 +2193,7 @@ agent_get_config_live() {
 	command -v raptorctl >/dev/null 2>&1 &&
 		agent_config_preload image sensor motion ircut recording audio rtsp \
 			stream0 stream1 osd osd.logo osd.timestamp osd.uptime osd.camera
+	agent_config_file_preload
 	agent_print_config
 }
 
@@ -2906,7 +2959,7 @@ agent_get_setting() {
 			agent_print_setting_leaf sensitivity "$(agent_json_value_or "$(agent_config_get motion sensitivity)" null)"
 			;;
 		motion/cooldown-time)
-			agent_print_setting_leaf cooldown_time "$(agent_json_value_or "$(agent_config_get motion cooldown_sec)" null)"
+			agent_print_setting_leaf cooldown_time "$(agent_json_value_or "$(agent_config_staged_get motion cooldown_sec)" null)"
 			;;
 		motion/outputs/send2/*)
 			service=${path#motion/outputs/send2/}
@@ -2943,7 +2996,7 @@ agent_get_setting() {
 			agent_print_setting_leaf enabled "$(agent_stream_enabled "$stream_id")"
 			;;
 		streams/[01]/audio-enabled)
-			agent_print_setting_leaf audio_enabled "$(agent_stream_audio_enabled)"
+			agent_print_setting_leaf audio_enabled "$(agent_stream_audio_enabled staged)"
 			;;
 		streams/[01]/width)
 			stream_id=${path#streams/}
@@ -2978,7 +3031,7 @@ agent_get_setting() {
 		streams/[01]/profile)
 			stream_id=${path#streams/}
 			stream_id=${stream_id%/profile}
-			_profile_raw=$(agent_stream_field "$stream_id" profile)
+			_profile_raw=$(agent_config_staged_get "$(agent_stream_section "$stream_id")" profile)
 			if [ -n "$_profile_raw" ]; then
 				printf '{"profile":%s}\n' "$(agent_json_string "$(agent_profile_to_name "$_profile_raw")")"
 			else
@@ -2988,7 +3041,7 @@ agent_get_setting() {
 		streams/[01]/rtsp-endpoint)
 			stream_id=${path#streams/}
 			stream_id=${stream_id%/rtsp-endpoint}
-			printf '{"rtsp_endpoint":%s}\n' "$(agent_json_string_or_null "$(agent_rtsp_endpoint "$stream_id")")"
+			printf '{"rtsp_endpoint":%s}\n' "$(agent_json_string_or_null "$(agent_rtsp_endpoint "$stream_id" staged)")"
 			;;
 		streams/[01]/format)
 			stream_id=${path#streams/}
@@ -3290,11 +3343,13 @@ agent_set_setting() {
 			agent_validate_int "$value" || return 1
 			agent_config_set motion cooldown_sec "$value" || return 1
 			agent_config_save
-			# rmd reads its cooldown at start only.
+			# rmd reads its cooldown at start only and has no command to change
+			# it; a stopped rmd (motion off) reads it when it starts.
 			if pidof rmd >/dev/null 2>&1; then
-				agent_ctl rmd restart >/dev/null 2>&1 || return 1
+				agent_print_setting_restart "$path" cooldown_time "$value"
+			else
+				agent_print_setting_update "$path" cooldown_time "$value"
 			fi
-			agent_print_setting_update "$path" cooldown_time "$value"
 			;;
 		motion/outputs/send2/*)
 			service=${path#motion/outputs/send2/}

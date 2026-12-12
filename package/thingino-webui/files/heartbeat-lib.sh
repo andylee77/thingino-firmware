@@ -3,8 +3,13 @@
 
 THINGINO_CONFIG="${THINGINO_CONFIG:-/etc/thingino.json}"
 THINGINO_NETWORK_RESTART_FLAG="${THINGINO_NETWORK_RESTART_FLAG:-/tmp/network-restart.txt}"
+# Touched by thingino-raptor's agent-adapter (AGENT_STREAMER_RESTART_FLAG) on a
+# save the daemons apply only at start. Keep the two paths equal.
 THINGINO_STREAMER_RESTART_FLAG="${THINGINO_STREAMER_RESTART_FLAG:-/tmp/streamer-restart.txt}"
-THINGINO_RVD_PIDFILE="${THINGINO_RVD_PIDFILE:-/var/run/rss/rvd.pid}"
+THINGINO_RSS_RUN_DIR="${THINGINO_RSS_RUN_DIR:-/var/run/rss}"
+# The daemons S31raptor and S31raptor-webcam start.
+THINGINO_RSS_DAEMONS="${THINGINO_RSS_DAEMONS:-rvd rad rtd rcd rod rsd rsd-555 rhd ric rmr rmd rwd rsp rsr rwc}"
+THINGINO_PROC_DIR="${THINGINO_PROC_DIR:-/proc}"
 THINGINO_RAPTOR_CONFIG="${THINGINO_RAPTOR_CONFIG:-/etc/raptor.conf}"
 THINGINO_RAPTOR_PRIVACY_STATE="${THINGINO_RAPTOR_PRIVACY_STATE:-/run/agent/raptor-privacy}"
 THINGINO_IRCUT_MODE_FILE="${THINGINO_IRCUT_MODE_FILE:-/tmp/ircutmode.txt}"
@@ -215,14 +220,28 @@ thingino_heartbeat_network_restart_pending() {
 	[ -f "$THINGINO_NETWORK_RESTART_FLAG" ] && printf 'true' || printf 'false'
 }
 
-# Pending from a staged save until rvd starts again and renews its pid file.
+# The pid in a daemon's pid file, if a process of that name holds it.
+thingino_heartbeat_rss_pid() {
+	_hb_p=
+	_hb_c=
+	[ -f "$THINGINO_RSS_RUN_DIR/$1.pid" ] && read -r _hb_p <"$THINGINO_RSS_RUN_DIR/$1.pid"
+	[ -n "$_hb_p" ] && [ -f "$THINGINO_PROC_DIR/$_hb_p/comm" ] &&
+		read -r _hb_c <"$THINGINO_PROC_DIR/$_hb_p/comm"
+	[ "$_hb_c" = "$1" ]
+}
+
+# True (status 0) from a staged save until the stack starts again: rvd runs,
+# and the pid file of every stack daemon that runs is newer than the flag. A
+# single daemon's restart renews only its own file; a file left by a daemon
+# that died is ignored; a start in the same second still counts as pending.
 thingino_heartbeat_streamer_restart_pending() {
-	if [ -f "$THINGINO_STREAMER_RESTART_FLAG" ] && [ -f "$THINGINO_RVD_PIDFILE" ] &&
-		[ ! "$THINGINO_RVD_PIDFILE" -nt "$THINGINO_STREAMER_RESTART_FLAG" ]; then
-		printf 'true'
-	else
-		printf 'false'
-	fi
+	[ -f "$THINGINO_STREAMER_RESTART_FLAG" ] || return 1
+	thingino_heartbeat_rss_pid rvd || return 0
+	for _hb_d in $THINGINO_RSS_DAEMONS; do
+		[ "$THINGINO_RSS_RUN_DIR/$_hb_d.pid" -nt "$THINGINO_STREAMER_RESTART_FLAG" ] && continue
+		thingino_heartbeat_rss_pid "$_hb_d" && return 0
+	done
+	return 1
 }
 
 # daynightd replaces ric as the day/night engine when selected (Kconfig
@@ -368,8 +387,7 @@ thingino_heartbeat_raptor_payload() {
 	esac
 
 	_hb_srp=false
-	[ -f "$THINGINO_STREAMER_RESTART_FLAG" ] &&
-		_hb_srp=$(thingino_heartbeat_streamer_restart_pending)
+	thingino_heartbeat_streamer_restart_pending && _hb_srp=true
 
 	printf '{"time_now":%s,"uptime":%s,"daynight_brightness":%s,"total_gain":%s,"daynight_mode":"%s","rec_ch0":%s,"rec_ch1":%s,"motion_enabled":%s,"privacy_enabled":%s,"color_mode":%s,"mic_enabled":%s,"spk_enabled":%s,"daynight_enabled":%s,"ircut_state":%s,"ir850_state":%s,"ir940_state":%s,"white_state":%s,"wg_status":%s,"network_restart_pending":%s,"streamer_restart_pending":%s}\n' \
 		"$now" \
