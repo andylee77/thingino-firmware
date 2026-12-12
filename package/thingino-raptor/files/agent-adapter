@@ -149,10 +149,8 @@ agent_config_file_bool() {
 	esac
 }
 
-# The start-only keys the config model reads, from the file as "section
-# key=value" lines, parsed as agent_config_file_value does, read once per
-# build into AGENT_FILE_CONF, which subshells inherit. Kept to these keys, the
-# string stays short: a lookup that finds nothing scans all of it.
+# The start-only keys from the file, read once per build; subshells inherit it.
+# Only these keys: a lookup that finds nothing scans the whole string.
 agent_config_file_preload() {
 	AGENT_FILE_CONF=$AGENT_NL$(awk '
 		{ line = $0; sub(/#.*/, "", line); gsub(/[ \t\r"]/, "", line) }
@@ -308,12 +306,8 @@ agent_cached() {
 	"$@"
 }
 
-# A save of a key the daemons read only at start touches this flag; the
-# heartbeat (thingino-webui heartbeat-lib.sh, THINGINO_STREAMER_RESTART_FLAG)
-# reports it pending until the stack starts again. Keep the two paths equal.
-# Every reply naming "streaming" in restart_required comes from here: the page
-# shows the notice on such a reply, and the next heartbeat removes it unless
-# the flag was touched.
+# Same path as heartbeat-lib.sh's THINGINO_STREAMER_RESTART_FLAG. Every reply
+# naming "streaming" in restart_required comes from here, or the notice flickers.
 AGENT_STREAMER_RESTART_FLAG=${AGENT_STREAMER_RESTART_FLAG:-/tmp/streamer-restart.txt}
 
 agent_print_setting_restart() {

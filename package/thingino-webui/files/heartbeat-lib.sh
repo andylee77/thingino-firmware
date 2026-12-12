@@ -230,10 +230,8 @@ thingino_heartbeat_rss_pid() {
 	[ "$_hb_c" = "$1" ]
 }
 
-# True (status 0) from a staged save until the stack starts again: rvd runs,
-# and the pid file of every stack daemon that runs is newer than the flag. A
-# single daemon's restart renews only its own file; a file left by a daemon
-# that died is ignored; a start in the same second still counts as pending.
+# Pending until the whole stack restarts: rvd runs and every running stack
+# daemon's pid file is newer than the flag.
 thingino_heartbeat_streamer_restart_pending() {
 	[ -f "$THINGINO_STREAMER_RESTART_FLAG" ] || return 1
 	thingino_heartbeat_rss_pid rvd || return 0
