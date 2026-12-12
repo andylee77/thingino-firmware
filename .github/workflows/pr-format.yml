@@ -27,6 +27,7 @@ concurrency:
 env:
   SHFMT_VERSION: 3.13.1
   SHELLCHECK_VERSION: 0.11.0
+  PRETTIER_VERSION: 3.10.2
 
 jobs:
   format:
@@ -170,13 +171,13 @@ jobs:
               # Vendored assets ship minified; a shell pattern's * crosses
               # directory separators, so exclude them explicitly.
               package/*/files/www/a/vendor*/*) ;;
-              package/*/files/www/a/*.js)
-                npx --yes prettier --check "$file" || failed=1
+              package/*/files/www/*.js)
+                npx --yes prettier@${PRETTIER_VERSION} --check "$file" || failed=1
                 ;;
             esac
           done < /tmp/changed-files-format.txt
           if [ "$failed" -eq 1 ]; then
-            echo "Run 'npx --yes prettier --write <file>' to fix."
+            echo "Run 'npx --yes prettier@${PRETTIER_VERSION} --write <file>' to fix."
             exit 1
           fi
           echo "Changed webui JavaScript files are Prettier-formatted."
